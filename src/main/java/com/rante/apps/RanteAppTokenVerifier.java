@@ -139,6 +139,9 @@ public final class RanteAppTokenVerifier {
             throw invalid("The access token cannot be read.", e);
         }
         JWSHeader header = jwt.getHeader();
+        if (header.getType() != null && RanteEventVerifier.isEventTyp(header.getType().getType())) {
+            throw invalid("The token is a Rante lifecycle event, not an access token (typ).", null);
+        }
         String alg = header.getAlgorithm().getName();
         if (!algorithms.contains(alg)) {
             throw invalid("The access token is signed with " + alg + ", which is not accepted.", null);
