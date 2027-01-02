@@ -2,8 +2,8 @@
 
 Check, on your server, the access tokens your Rante app's frontend gets from
 [`Rante.getAccessToken()`](https://github.com/rante-corporation/rante-apps-sdk/tree/main/packages/sdk), and find out
-who and which tenant each request is for. Built on [Nimbus JOSE+JWT](https://connect2id.com/products/nimbus-jose-jwt).
-Java 17 or later.
+who and which tenant each request is for; and check the [lifecycle events](#lifecycle-events) Rante sends your app.
+Built on [Nimbus JOSE+JWT](https://connect2id.com/products/nimbus-jose-jwt). Java 17 or later.
 
 What a token contains and what is checked: [docs/tokens.md](https://github.com/rante-corporation/rante-apps-sdk/blob/main/docs/tokens.md).
 The same checks, error codes and test cases exist for [Node.js](https://github.com/rante-corporation/rante-apps-sdk-node),
@@ -84,10 +84,63 @@ app), `name()`, `username()` (preferred_username), `email()`, `appId()` (your cl
 `invalid_configuration` (500). `status()` is that HTTP status and `wwwAuthenticate()` the header value to send with
 it (or `null`).
 
+`verify` refuses a lifecycle event (a token with `typ` `secevent+jwt`) as `invalid_token`: those go to
+`RanteEventVerifier`.
+
+## Lifecycle events
+
+Rante tells your app what happens to it (installed, turned off, uninstalled, ...) by POSTing a signed Security Event
+Token to the event endpoint you register. What each event carries:
+[docs/events.md](https://github.com/rante-corporation/rante-apps-sdk/blob/main/docs/events.md).
+
+```java
+import com.rante.apps.RanteAppEvent;
+import com.rante.apps.RanteApps;
+import com.rante.apps.RanteEventException;
+import com.rante.apps.RanteEventVerifier;
+
+// One verifier per app, created once: it caches Rante's event signing keys and is thread-safe.
+RanteEventVerifier events = RanteEventVerifier.builder(System.getenv("RANTE_CLIENT_ID")).build();
+
+// POST /rante/events; the body is the token, at most 64 KiB.
+try {
+    RanteAppEvent event = events.verify(body);
+    if (RanteApps.VERIFY_EVENT_TYPE.equals(event.type())) {
+        // answer 200 with RanteEventVerifier.challengeResponse(event): {"challenge": "..."}
+    } else {
+        // retries and resends carry the same event.id(): act once, then answer 202
+        // event.type(), event.tenantId(), event.sequence(), event.occurredAt(), event.data()
+    }
+} catch (RanteEventException error) {
+    // answer 400 with error.body(): {"err": "invalid_request", "description": "..."}
+}
+```
+
+`RanteAppEvent` is a record: `id()` (jti), `type()` (such as `app.uninstalled`, without `urn:rante:app-events:`),
+`tenantId()` (tid), `sequence()` (seq), `issuedAt()` (iat), `occurredAt()` (toe) and `data()` (the event's JSON object,
+read-only).
+
+| Builder method | Default | |
+|---|---|---|
+| `builder(appId)` | (required) | Your app's Application (client) ID: events for another app are refused. |
+| `jwksUrl(String)` | `https://api.rante.com/api/v1/app-events/keys` | http is accepted for localhost only, for tests. |
+| `issuer(String)` | `https://api.rante.com/app-events` | The exact `iss` of every event. |
+| `maxAge(Duration)` | 300 seconds | How long after `iat` an event is accepted. |
+| `clockSkew(Duration)` | 60 seconds | How far in the future an `iat` is tolerated. |
+| `timeout(Duration)` | 5 seconds | For each key fetch. |
+| `httpClient(HttpClient)` | a new client | For proxies or tests. |
+| `clock(Clock)` | the system clock | For tests. |
+
+Keys are kept 10 minutes; an unknown `kid` fetches them again at most once every 30 seconds. `verify` throws the
+unchecked `RanteEventException` with `err()`, the RFC 8935 code to answer with in a 400 (`invalid_request`,
+`invalid_key`, `authentication_failed`, `invalid_issuer` or `invalid_audience`), `description()`, and `body()`, the
+JSON object to send. A failed key fetch is `invalid_key`, so Rante delivers the event again later.
+
 ## Example
 
 [examples/httpserver](examples/httpserver) is a complete external app on the JDK's HTTP server: a page that asks
-Rante for a token and an `/api/me` endpoint that checks it.
+Rante for a token, an `/api/me` endpoint that checks it, and `/rante/events`, which receives the app's lifecycle
+events.
 
 ```bash
 ./mvnw install
@@ -104,10 +157,11 @@ Rante opens external apps from an `https://` address, so register the server beh
 ./mvnw verify
 ```
 
-`src/test/resources/conformance/tokens.json` is a copy of
-[conformance/tokens.json](https://github.com/rante-corporation/rante-apps-sdk/blob/main/conformance/tokens.json): the
+`src/test/resources/conformance/tokens.json` and `src/test/resources/conformance/events.json` are copies of
+[conformance/tokens.json](https://github.com/rante-corporation/rante-apps-sdk/blob/main/conformance/tokens.json) and
+[conformance/events.json](https://github.com/rante-corporation/rante-apps-sdk/blob/main/conformance/events.json): the
 cases every server SDK passes. The tests sign them with keys generated for the run and serve those keys from a local
-stand-in for Rante Login; nothing leaves the machine.
+stand-in for Rante Login and Rante's event keys; nothing leaves the machine.
 
 ## License
 

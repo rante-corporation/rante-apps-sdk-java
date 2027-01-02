@@ -24,11 +24,26 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ matrix.java }}
+      # Git Bash on the Windows runners has no unzip, so mvnw would download the .tar.gz and check it against
+      # the .zip's distributionSha256Sum. mvnw.cmd downloads the .zip and expands it itself.
       - name: Test
+        if: runner.os != 'Windows'
         run: ./mvnw -B verify
         shell: bash
+      - name: Test (Windows)
+        if: runner.os == 'Windows'
+        run: ./mvnw.cmd -B verify
+        shell: pwsh
       - name: Compile the example
+        if: runner.os != 'Windows'
         run: |
           ./mvnw -B -q install -DskipTests
           ./mvnw -B -q -f examples/httpserver/pom.xml compile
         shell: bash
+      - name: Compile the example (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          ./mvnw.cmd -B -q install -DskipTests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./mvnw.cmd -B -q -f examples/httpserver/pom.xml compile
+        shell: pwsh
